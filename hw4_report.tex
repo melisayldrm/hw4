@@ -1,0 +1,283 @@
+\documentclass[conference]{IEEEtran}
+\IEEEoverridecommandlockouts
+\usepackage{cite}
+\usepackage{amsmath,amssymb,amsfonts}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{multirow}
+\usepackage{array}
+\usepackage{subcaption}
+\usepackage{siunitx}
+
+\begin{document}
+
+\title{Assignment 4: Design and Performance Evaluation of Serial, Pthreads, and OpenMP Matrix-Matrix Multiplication\
+\thanks{CSCI 473: Introduction to Parallel Systems, Spring 2026.}
+}
+
+\author{\IEEEauthorblockN{Melisa Yildirim}
+\IEEEauthorblockA{\textit{Computer Science Department} \\
+\textit{Coastal Carolina University}\\
+Conway, South Carolina\\
+mzyildiri@coastal.edu}
+}
+
+\maketitle
+
+\begin{abstract}
+This paper presents an extensive study of matrix-matrix multiplication using three implementations: serial C, POSIX threads (pthreads), and OpenMP. The code was developed from the previous assignment baseline and extended to support matrix-matrix workloads, detailed timing instrumentation, and comparative evaluation on an HPC-style Linux environment. We analyze overall, compute-only, and I/O components for thread counts $P\in\{1,2,4,8,16,32,64,128\}$ and matrix sizes $N\in\{256,512,1024,2048\}$. The assignment asked for six sizes; however, the $N=4096$ case was intentionally excluded from the final report because runtimes became excessively long under high thread counts and exceeded practical reporting time. Results show that parallelization can help in specific low-to-moderate thread regimes, but strong scaling degrades at high concurrency due to synchronization, memory pressure, and runtime overhead. As required, we also include explicit proof that the serial, pthreads, and OpenMP programs produce identical output matrices for the same input.
+\end{abstract}
+
+\begin{IEEEkeywords}
+parallel computing, matrix-matrix multiplication, pthreads, OpenMP, speedup, efficiency, HPC performance
+\end{IEEEkeywords}
+
+\section{Introduction}
+Matrix-matrix multiplication is one of the most important kernels in scientific computing, simulation, and machine learning. The naive algorithm is simple but computationally expensive, and its performance is strongly affected by memory traffic and cache behavior. For square matrices, computational complexity is cubic, which makes execution time highly sensitive to matrix size and implementation quality.
+
+This assignment extends the previous report by moving from matrix-vector to matrix-matrix multiplication and by comparing three versions under the same experimental conditions: serial, pthreads, and OpenMP. The main objective is not only to report runtime values, but to explain why speedup and efficiency change with thread count, and how these trends differ between low-level thread management (pthreads) and directive-based parallelism (OpenMP).
+
+The paper is organized as follows. Section II introduces the computational kernel and the two parallel models. Section III explains program design and implementation choices. Section IV presents methodology and correctness verification. Section V analyzes performance plots and key numerical trends. Section VI concludes and summarizes practical lessons.
+
+\section{Background}
+\subsection{Matrix-Matrix Multiplication Kernel}
+Given $A\in\mathbb{R}^{m\times n}$ and $B\in\mathbb{R}^{n\times q}$, matrix multiplication computes $C\in\mathbb{R}^{m\times q}$ using
+\begin{equation}
+C_{ij}=\sum_{k=1}^{n}A_{ik}B_{kj},\qquad i=1,\dots,m,\;j=1,\dots,q.
+\end{equation}
+For square matrices with $m=n=q=N$, the operation count grows as $O(N^3)$. This high arithmetic cost motivates parallelization, but practical performance also depends on memory-system effects and synchronization overhead.
+
+\subsection{Pthreads Model}
+Pthreads provides explicit thread creation and synchronization primitives in C. In our implementation, each thread computes a contiguous block of output rows, determined by block-partition macros in \texttt{quinn\_macros.h}. This approach offers strong control over work partitioning and lifecycle management, but thread orchestration overhead can become significant at high thread counts.
+
+\subsection{OpenMP Model}
+OpenMP uses compiler directives to parallelize loops with less code complexity. Our OpenMP version parallelizes the outer loop over rows of $C$ via \texttt{\#pragma omp parallel for schedule(static)} and sets thread count from command-line input. The programming model is simpler than pthreads, but scalability is still limited by shared-memory bottlenecks and parallel-region overheads.
+
+\section{Design and Implementation}
+\subsection{Project Structure and Data Format}
+The project contains independent executables for matrix generation, serial multiplication, pthreads multiplication, and OpenMP multiplication, plus scripts for batch execution and plotting. All matrix files share a common binary format: two integers (rows and columns) followed by row-major \texttt{double} values. Keeping I/O format consistent allows direct file-level output comparison across implementations.
+
+\subsection{Serial and Parallel Strategies}
+The serial implementation uses the standard triple-loop routine. The pthreads implementation partitions rows of $C$ across threads and joins all workers before writing output. The OpenMP implementation applies loop-level parallelism to the same row space while delegating thread management to the runtime.
+
+Both parallel versions preserve the same arithmetic order within each output element computation and therefore should produce numerically equivalent results. Timing output in each executable follows the same format:
+\begin{equation}
+T_{\text{overall}},\;T_{\text{work}},\;T_{\text{io}}=T_{\text{overall}}-T_{\text{work}}.
+\end{equation}
+
+\section{Experimental Methodology and Correctness}
+\subsection{Experimental Setup}
+Experiments were executed for thread counts $P\in\{1,2,4,8,16,32,64,128\}$. The main reported matrix sizes are $N\in\{256,512,1024,2048\}$. The homework wording asks for six sizes; however, $N=4096$ was omitted in the final report because full runs (especially high-$P$ runs) took too long to complete in a practical reporting cycle.
+
+The analysis uses three timing classes (overall, compute-only, and I/O), and for each class reports runtime, speedup, and efficiency curves. Speedup and efficiency are defined using serial baseline per-$N$:
+\begin{equation}
+S(P)=\frac{T_{\text{serial}}(1)}{T_{\text{parallel}}(P)},\qquad E(P)=\frac{S(P)}{P}.
+\end{equation}
+
+\subsection{Output Equivalence Proof (Required)}
+To ensure that performance comparisons are valid, we verified output consistency among serial, pthreads, and OpenMP using identical input matrices ($128\times128$). Results were compared byte-by-byte using \texttt{cmp}, and all pairwise checks matched. SHA-256 hashes were also identical:
+\begin{equation*}
+\texttt{C\_serial\_proof.bin}=\texttt{C\_pth\_proof.bin}=\texttt{C\_omp\_proof.bin}
+\end{equation*}
+with hash
+\begin{equation*}
+\texttt{67017cc06fad5e0d2b31a579e79d5cded91240e9800d45728ff82a9f4c0c5368}.
+\end{equation*}
+This confirms that timing differences reflect implementation/runtime behavior, not output mismatch.
+
+\section{Performance Results and Analysis}
+\subsection{Overall-Time Trends}
+The overall-time plots show mixed scaling. For medium sizes, some low-thread configurations provide modest improvements over serial. For instance, at $N=1024$, pthreads reaches its best overall speedup near $P=16$ with approximately $1.06\times$ speedup relative to serial, and OpenMP reaches about $1.05\times$ near $P=2$. However, both implementations degrade at high thread counts, indicating overhead-dominated behavior.
+
+At $N=2048$, pthreads is best near $P=2$ and then degrades sharply, with the $P=128$ point much slower than serial. OpenMP at the same size also improves around low $P$, then worsens as $P$ increases, with strong penalties at high concurrency.
+
+\begin{figure}[htbp]
+\centering
+\begin{subfigure}[b]{0.49\linewidth}
+\centering
+\includegraphics[width=\linewidth]{results/pthreads_overall_time_time.png}
+\caption{Pthreads overall time}
+\end{subfigure}
+\hfill
+\begin{subfigure}[b]{0.49\linewidth}
+\centering
+\includegraphics[width=\linewidth]{results/openmp_overall_time_time.png}
+\caption{OpenMP overall time}
+\end{subfigure}
+\caption{Overall runtime vs thread count for pthreads and OpenMP.}
+\label{fig:overall_time_pair}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\begin{subfigure}[b]{0.49\linewidth}
+\centering
+\includegraphics[width=\linewidth]{results/pthreads_overall_time_speedup.png}
+\caption{Pthreads overall speedup}
+\end{subfigure}
+\hfill
+\begin{subfigure}[b]{0.49\linewidth}
+\centering
+\includegraphics[width=\linewidth]{results/openmp_overall_time_speedup.png}
+\caption{OpenMP overall speedup}
+\end{subfigure}
+\caption{Overall speedup compared with serial baseline.}
+\label{fig:overall_speedup_pair}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\begin{subfigure}[b]{0.49\linewidth}
+\centering
+\includegraphics[width=\linewidth]{results/pthreads_overall_time_efficiency.png}
+\caption{Pthreads overall efficiency}
+\end{subfigure}
+\hfill
+\begin{subfigure}[b]{0.49\linewidth}
+\centering
+\includegraphics[width=\linewidth]{results/openmp_overall_time_efficiency.png}
+\caption{OpenMP overall efficiency}
+\end{subfigure}
+\caption{Overall efficiency trends with increasing thread count.}
+\label{fig:overall_eff_pair}
+\end{figure}
+
+\subsection{Compute-Only Trends}
+Compute-only plots isolate multiplication work more directly than end-to-end timing. The same qualitative pattern remains: low or moderate thread counts can provide small improvements, while high thread counts reduce speedup and efficiency. This suggests that thread synchronization, scheduling costs, and shared-memory contention affect not only wrapper overhead but also the effective throughput of the compute region.
+
+\begin{figure}[htbp]
+\centering
+\begin{subfigure}[b]{0.49\linewidth}
+\centering
+\includegraphics[width=\linewidth]{results/pthreads_compute_time_time.png}
+\caption{Pthreads compute time}
+\end{subfigure}
+\hfill
+\begin{subfigure}[b]{0.49\linewidth}
+\centering
+\includegraphics[width=\linewidth]{results/openmp_compute_time_time.png}
+\caption{OpenMP compute time}
+\end{subfigure}
+\caption{Compute-only runtime vs thread count.}
+\label{fig:compute_time_pair}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\begin{subfigure}[b]{0.49\linewidth}
+\centering
+\includegraphics[width=\linewidth]{results/pthreads_compute_time_speedup.png}
+\caption{Pthreads compute speedup}
+\end{subfigure}
+\hfill
+\begin{subfigure}[b]{0.49\linewidth}
+\centering
+\includegraphics[width=\linewidth]{results/openmp_compute_time_speedup.png}
+\caption{OpenMP compute speedup}
+\end{subfigure}
+\caption{Compute-only speedup relative to serial.}
+\label{fig:compute_speedup_pair}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\begin{subfigure}[b]{0.49\linewidth}
+\centering
+\includegraphics[width=\linewidth]{results/pthreads_compute_time_efficiency.png}
+\caption{Pthreads compute efficiency}
+\end{subfigure}
+\hfill
+\begin{subfigure}[b]{0.49\linewidth}
+\centering
+\includegraphics[width=\linewidth]{results/openmp_compute_time_efficiency.png}
+\caption{OpenMP compute efficiency}
+\end{subfigure}
+\caption{Compute-only efficiency decay with thread count.}
+\label{fig:compute_eff_pair}
+\end{figure}
+
+\subsection{I/O and Non-Compute Trends}
+The I/O component remains comparatively small at larger matrix sizes in absolute terms, but its efficiency and speedup behavior still reveals meaningful overhead effects. In the OpenMP data, high thread counts frequently increase non-compute overhead, especially for smaller matrices where setup and runtime management are less amortized by useful work.
+
+\begin{figure}[htbp]
+\centering
+\begin{subfigure}[b]{0.49\linewidth}
+\centering
+\includegraphics[width=\linewidth]{results/pthreads_io_time_time.png}
+\caption{Pthreads I/O time}
+\end{subfigure}
+\hfill
+\begin{subfigure}[b]{0.49\linewidth}
+\centering
+\includegraphics[width=\linewidth]{results/openmp_io_time_time.png}
+\caption{OpenMP I/O time}
+\end{subfigure}
+\caption{I/O/runtime-overhead component vs thread count.}
+\label{fig:io_time_pair}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\begin{subfigure}[b]{0.49\linewidth}
+\centering
+\includegraphics[width=\linewidth]{results/pthreads_io_time_speedup.png}
+\caption{Pthreads I/O speedup}
+\end{subfigure}
+\hfill
+\begin{subfigure}[b]{0.49\linewidth}
+\centering
+\includegraphics[width=\linewidth]{results/openmp_io_time_speedup.png}
+\caption{OpenMP I/O speedup}
+\end{subfigure}
+\caption{I/O speedup relative to serial baseline.}
+\label{fig:io_speedup_pair}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\begin{subfigure}[b]{0.49\linewidth}
+\centering
+\includegraphics[width=\linewidth]{results/pthreads_io_time_efficiency.png}
+\caption{Pthreads I/O efficiency}
+\end{subfigure}
+\hfill
+\begin{subfigure}[b]{0.49\linewidth}
+\centering
+\includegraphics[width=\linewidth]{results/openmp_io_time_efficiency.png}
+\caption{OpenMP I/O efficiency}
+\end{subfigure}
+\caption{I/O efficiency across thread counts.}
+\label{fig:io_eff_pair}
+\end{figure}
+
+\section{Discussion}
+From a systems perspective, the results are consistent with a classic strong-scaling limit: once parallel overhead grows faster than per-thread useful work, additional threads reduce performance. This effect is strongest for smaller matrices and for very high thread counts, where thread management and shared-memory pressure dominate.
+
+Pthreads and OpenMP show similar qualitative behavior but not identical sensitivity. Pthreads gives explicit control and can perform well in tuned low-to-mid thread regions, while OpenMP simplifies development but still incurs runtime overhead that can become substantial at large $P$. In both models, moderate concurrency can be beneficial; aggressive concurrency is not automatically better.
+
+\section{Conclusion}
+This report extends the previous assignment to matrix-matrix multiplication and presents a full serial-vs-pthreads-vs-OpenMP comparison using consistent instrumentation and plot methodology. The required Step 6 and Step 9 plot families were produced and analyzed for overall, compute-only, and I/O timing categories.
+
+Most importantly, correctness was explicitly demonstrated: serial, pthreads, and OpenMP generated identical output files for the same input matrices, verified by pairwise byte comparison and matching SHA-256 hashes. Therefore, the measured performance differences are due to implementation/runtime effects rather than correctness issues.
+
+Although the assignment asked for six matrix sizes, the $N=4096$ case was omitted from the final report because it took too long to complete in the available runtime window. Even with this practical constraint, the observed trends clearly show where parallelism helps, where it saturates, and why speedup and efficiency collapse at high thread counts.
+
+\begin{thebibliography}{00}
+
+\bibitem{b1}
+J. L. Hennessy and D. A. Patterson, \textit{Computer Architecture: A Quantitative Approach}, 6th ed. Morgan Kaufmann, 2017.
+
+\bibitem{b2}
+A. Grama, A. Gupta, G. Karypis, and V. Kumar, \textit{Introduction to Parallel Computing}, 2nd ed. Addison-Wesley, 2003.
+
+\bibitem{b5}
+
+\bibitem{b3}
+B. Chapman, G. Jost, and R. van der Pas, \textit{Using OpenMP: Portable Shared Memory Parallel Programming}. MIT Press, 2008.
+
+\bibitem{b4}
+B. Nichols, D. Buttlar, and J. P. Farrell, \textit{Pthreads Programming}. O'Reilly Media, 1996.
+
+\end{thebibliography}
+
+\end{document}

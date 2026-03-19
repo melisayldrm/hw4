@@ -1,32 +1,33 @@
 #!/usr/bin/env python3
 import argparse
+import csv
 from pathlib import Path
 
 import matplotlib.pyplot as plt
-import pandas as pd
+import numpy as np
 
 
 def save_plot(output_dir: Path, name: str) -> None:
     plt.tight_layout()
     plt.savefig(output_dir / f"{name}.png", dpi=220)
-    plt.savefig(output_dir / f"{name}.pdf")
     plt.close()
 
 
 def metric_plot(
-    df_serial: pd.DataFrame,
-    df_impl: pd.DataFrame,
+    serial_by_n: dict,
+    impl_by_n: dict,
     impl_name: str,
     metric_col: str,
     metric_label: str,
     output_dir: Path,
 ) -> None:
-    matrix_sizes = sorted(df_impl["N"].unique())
+    matrix_sizes = sorted(impl_by_n.keys())
 
     plt.figure(figsize=(8, 6))
     for n in matrix_sizes:
-        s = df_impl[df_impl["N"] == n].sort_values("Threads")
-        plt.plot(s["Threads"], s[metric_col], marker="o", label=f"N={n}")
+        threads = np.array([row["Threads"] for row in impl_by_n[n]], dtype=float)
+        vals = np.array([row[metric_col] for row in impl_by_n[n]], dtype=float)
+        plt.plot(threads, vals, marker="o", label=f"N={n}")
     plt.xscale("log", base=2)
     plt.xlabel("Threads")
     plt.ylabel(metric_label)
@@ -36,12 +37,14 @@ def metric_plot(
     save_plot(output_dir, f"{impl_name.lower()}_{metric_col.lower()}_time")
 
     plt.figure(figsize=(8, 6))
+    all_threads = sorted({row["Threads"] for rows in impl_by_n.values() for row in rows})
     for n in matrix_sizes:
-        serial_value = df_serial[df_serial["N"] == n][metric_col].values[0]
-        s = df_impl[df_impl["N"] == n].sort_values("Threads")
-        speedup = serial_value / s[metric_col]
-        plt.plot(s["Threads"], speedup, marker="o", label=f"N={n}")
-    p_vals = sorted(df_impl["Threads"].unique())
+        serial_value = serial_by_n[n][metric_col]
+        threads = np.array([row["Threads"] for row in impl_by_n[n]], dtype=float)
+        vals = np.array([row[metric_col] for row in impl_by_n[n]], dtype=float)
+        speedup = serial_value / vals
+        plt.plot(threads, speedup, marker="o", label=f"N={n}")
+    p_vals = np.array(all_threads, dtype=float)
     plt.plot(p_vals, p_vals, "k--", label="Ideal")
     plt.xscale("log", base=2)
     plt.xlabel("Threads")
@@ -53,11 +56,12 @@ def metric_plot(
 
     plt.figure(figsize=(8, 6))
     for n in matrix_sizes:
-        serial_value = df_serial[df_serial["N"] == n][metric_col].values[0]
-        s = df_impl[df_impl["N"] == n].sort_values("Threads")
-        speedup = serial_value / s[metric_col]
-        efficiency = speedup / s["Threads"]
-        plt.plot(s["Threads"], efficiency, marker="o", label=f"N={n}")
+        serial_value = serial_by_n[n][metric_col]
+        threads = np.array([row["Threads"] for row in impl_by_n[n]], dtype=float)
+        vals = np.array([row[metric_col] for row in impl_by_n[n]], dtype=float)
+        speedup = serial_value / vals
+        efficiency = speedup / threads
+        plt.plot(threads, efficiency, marker="o", label=f"N={n}")
     plt.xscale("log", base=2)
     plt.xlabel("Threads")
     plt.ylabel("Efficiency")
@@ -80,7 +84,6 @@ def main() -> None:
     output_dir = Path(args.output_dir)
     output_dir.mkdir(parents=True, exist_ok=True)
 
-    df = pd.read_csv(input_path)
     required = {
         "Implementation",
         "N",
@@ -89,23 +92,57 @@ def main() -> None:
         "Compute_Time",
         "IO_Time",
     }
-    missing = required.difference(df.columns)
-    if missing:
-        raise ValueError(f"Missing columns in CSV: {sorted(missing)}")
+    serial_by_n = {}
+    threads_by_n = {}
+    openmp_by_n = {}
 
-    df["N"] = df["N"].astype(int)
-    df["Threads"] = df["Threads"].astype(int)
+    with input_path.open("r", newline="") as f:
+        reader = csv.DictReader(f)
+        missing = required.difference(set(reader.fieldnames or []))
+        if missing:
+            raise ValueError(f"Missing columns in CSV: {sorted(missing)}")
 
-    df_serial = df[df["Implementation"] == "serial"].copy()
-    df_threads = df[df["Implementation"] == "threads"].copy()
-    df_openmp = df[df["Implementation"] == "openmp"].copy()
+        for row in reader:
+            parsed = {
+                "N": int(row["N"]),
+                "Threads": int(row["Threads"]),
+                "Overall_Time": float(row["Overall_Time"]),
+                "Compute_Time": float(row["Compute_Time"]),
+                "IO_Time": float(row["IO_Time"]),
+            }
 
-    if df_serial.empty:
+            impl = row["Implementation"].strip().lower()
+            if impl == "serial":
+                serial_by_n[parsed["N"]] = parsed
+            elif impl == "threads":
+                threads_by_n.setdefault(parsed["N"], []).append(parsed)
+            elif impl == "openmp":
+                openmp_by_n.setdefault(parsed["N"], []).append(parsed)
+
+    for n in threads_by_n:
+        threads_by_n[n].sort(key=lambda r: r["Threads"])
+    for n in openmp_by_n:
+        openmp_by_n[n].sort(key=lambda r: r["Threads"])
+
+    if not serial_by_n:
         raise ValueError("No serial baseline rows found in CSV")
-    if df_threads.empty:
+    if not threads_by_n:
         raise ValueError("No pthread rows found in CSV")
-    if df_openmp.empty:
+    if not openmp_by_n:
         raise ValueError("No openmp rows found in CSV")
+
+    serial_ns = sorted(serial_by_n.keys())
+    thread_ns = sorted(threads_by_n.keys())
+    openmp_ns = sorted(openmp_by_n.keys())
+    common_ns = sorted(set(serial_ns) & set(thread_ns) & set(openmp_ns))
+
+    if len(common_ns) < 4:
+        print(
+            "WARNING: Fewer than 4 common matrix sizes found across serial, pthreads, and openmp: "
+            f"{common_ns}"
+        )
+    else:
+        print(f"INFO: Using common matrix sizes: {common_ns}")
 
     metrics = [
         ("Overall_Time", "Overall Time (s)"),
@@ -114,8 +151,8 @@ def main() -> None:
     ]
 
     for col, label in metrics:
-        metric_plot(df_serial, df_threads, "Pthreads", col, label, output_dir)
-        metric_plot(df_serial, df_openmp, "OpenMP", col, label, output_dir)
+        metric_plot(serial_by_n, threads_by_n, "Pthreads", col, label, output_dir)
+        metric_plot(serial_by_n, openmp_by_n, "OpenMP", col, label, output_dir)
 
     print(f"Generated plots in {output_dir}")
 
